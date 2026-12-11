@@ -120,11 +120,13 @@ def getSeleniumWebDriver(headless):
         case "firefox":
             try:
                 options= webdriver.FirefoxOptions()
+                options.set_preference("browser.fullscreen.autohide", True)
                 if headless:
                     options.add_argument("-headless")
                 options.add_argument("-profile")
                 options.add_argument(BROWSER_PROFILE)
                 webDriver = webdriver.Firefox(options=options)
+                webDriver.fullscreen_window();
             except Exception as e:
                 msg=f"{translate(30012)}{BROWSER_TYPE} Error: {e}"
                 xbmc.log(msg,xbmc.LOGERROR)
@@ -132,6 +134,7 @@ def getSeleniumWebDriver(headless):
         case "chrome":
             try:
                 options= webdriver.ChromeOptions()
+                options.add_argument("--start-fullscreen")
                 if headless:
                     options.add_argument("--headless=new")
                 options.add_argument(f"--user-data-dir={BROWSER_PROFILE}")
@@ -143,6 +146,7 @@ def getSeleniumWebDriver(headless):
         case "msedge":
             try:
                 options= webdriver.EdgeOptions()
+                options.add_argument("--start-fullscreen")
                 if headless:
                     options.add_argument("--headless=new")
                 options.add_argument(f"--user-data-dir={BROWSER_PROFILE}")
@@ -644,6 +648,9 @@ def play_video_cw(video_url):
     :param path: Fully-qualified video URL
     :type path: str
     """
+    if IsWebPDB:
+        pass # needed in case the trace line is commented out
+        #web_pdb.set_trace()
 
     # Fire up Selenium to prepare for the browser UI
     # Fire up Selenium and load the headless website for information scraping.
@@ -663,54 +670,49 @@ def play_video_cw(video_url):
     # The CW Network Brightview player is embedded in the webpage.
     # Need to interact with it in order to get it to display fullscreen at the beginning.
 
-    # See if the video is paused with the continue/restart overlay, and if so dismiss it.
-    wdwait.until(EC.presence_of_element_located((By.ID,"frontcardContainer")))
-    failsafe_timeout=20
-    start_time=time.time()
-    CROverlayBut=None
-    iwt=driver.timeouts.implicit_wait # Save existing implicit_wait value
-    # reduce the implicit wait time temporarily to allow all the conditions to be checked
-    # quickly to find the matching condition.
-    driver.implicitly_wait(2)
-    while True:
-        try:
-            CROverlay=driver.find_element(By.CSS_SELECTOR,"#frontcardContainer[class*='hidden']")
-            break
-        except NoSuchElementException as e:
-            pass
-        try:
-            CROverlay=driver.find_element(By.CSS_SELECTOR,"#frontcardContainer[class*='resume']")
-            CROverlayBut=CROverlay.find_element(By.ID,"restartPlaybackButton")
-            break
-        except NoSuchElementException as e:
-            pass
-        if time.time() - start_time > failsafe_timeout:
-            break
-        time.sleep(1)   # Pause a bit to give the webpage time to load.
+    # See if the video is paused on load, if it is paused then resume playback
+    # so there is a common starting control point.
+    #wdwait.until(EC.presence_of_element_located((By.ID,"cw-player")))
+    WebDriverWait(driver, 15).until(
+        lambda d: d.execute_script(
+            "const v = document.querySelector('video.vjs-tech'); return v && v.readyState >= 3;"
+        )
+    )
+    PLWind=driver.find_element(By.CSS_SELECTOR,"#cw-player video-js")
 
-    # Restore the previously saved implicit wait time setting.
-    driver.implicitly_wait(iwt)
+    if "vjs-paused" in PLWind.get_attribute("class"):
+        ac.move_to_element(PLWind).perform()
+        # Find and click on the main player window to resume playback.
+        wdwait.until(EC.element_to_be_clickable(PLWind))
+        PLWind.click()
 
-    # At this point, if the continue/restart overlay is active then CROverlayBut will point
-    # to the desired restart or continue button. Otherwise CROverlayBut will equal None
-
-    if not CROverlayBut==None:
-        # Video is paused with the overlay active. Select the restart option.
-        wdwait.until(EC.element_to_be_clickable(CROverlayBut))
-        CROverlayBut.click()
+    # At this point hopefully the video is playing.
 
     # Pause a bit to give the webpage time to load.
     time.sleep(1)
 
     # Find and click on the main player window to pause the playback.
-    PLWind=driver.find_element(By.CSS_SELECTOR,"#cw-player video-js")
     wdwait.until(EC.element_to_be_clickable(PLWind))
     PLWind.click()
 
-    # Find the fullscreen button and click it to bring the video full-screen.
-    fsbut=driver.find_element(By.CLASS_NAME,"vjs-fullscreen-control")
-    wdwait.until(EC.element_to_be_clickable(fsbut))
-    fsbut.click()
+    # Bring the video full-screen.
+    # 3. Stretch the Video.js player to fill the entire screen
+    driver.execute_script("""
+        const player = document.querySelector('.video-js');
+        if (player) {
+            if (player.player) player.player.enterFullWindow();
+
+            Object.assign(player.style, {
+                position: 'fixed',
+                top: '0',
+                left: '0',
+                width: '100vw',
+                height: '100vh',
+                zIndex: '2147483647',
+                backgroundColor: 'black'
+            });
+        }
+    """)
 
     # Reset the video back to 0:00 to account for some playback during manipulation.
     skbbut=driver.find_element(By.CLASS_NAME,"vjs-skip-backward-10")
@@ -724,6 +726,14 @@ def play_video_cw(video_url):
 
     # And finally re-enable playback.
     PLWind.click()
+
+    # Hide the menu bar once playback has resumed.
+    driver.execute_script("""
+        const el = document.querySelector('.video-js');
+        if (el && el.player) {
+            el.player.userActive(false);
+        }
+    """)
 
     # Now wait for user to finish watching the video.
     while True:
@@ -741,9 +751,13 @@ def initBrowser():
     # Initialize the browser type from the selenium configuration.
     global BROWSER_TYPE
     global BROWSER_PROFILE
-    
+
+    if IsWebPDB:
+        pass # needed in case the trace line is commented out
+        #web_pdb.set_trace()
+
     BROWSER_TYPE=seleniumSettings.getSetting("BrowserType")
-    while BROWSER_TYPE=="":
+    while BROWSER_TYPE=="-not configured-":
         # See if the user wants to configure the selenium browser.
         rc=xbmcgui.Dialog().yesno(ADDON_NAME,translate(30010),translate(30002),translate(30001),0,xbmcgui.DLG_YESNO_YES_BTN)
         if not rc:
